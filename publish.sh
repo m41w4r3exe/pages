@@ -12,9 +12,11 @@
 # --password encrypts the page with StatiCrypt (AES-256, decrypted in the
 # visitor's browser) before it is committed, so the public repo only holds
 # ciphertext and a password prompt. The password comes from $STATICRYPT_PASSWORD,
-# or from a prompt when run in a terminal. All encrypted pages share the salt in
-# .staticrypt.json, so "Remember me" on one page also opens every other page
-# published with the same password. Encrypted pages get the generic title
+# else from the macOS Keychain item "pages-staticrypt" (the saved password for
+# all protected pages), else from a prompt when run in a terminal. All encrypted
+# pages share the salt in .staticrypt.json, so "Remember me" on one page also
+# opens every other page published with the same password. "Remember me" has no
+# expiry: a visitor types the password once per browser. Encrypted pages get the generic title
 # "Protected page". Earlier unencrypted versions of a slug stay in the public
 # git history (the script warns), and an encrypted slug is never republished
 # without --password (the script refuses). Use it for anything not meant for the whole
@@ -80,7 +82,10 @@ fi
 
 if (( encrypt )); then
   if [[ -z ${STATICRYPT_PASSWORD-} ]]; then
-    [[ -t 0 ]] || { echo "--password needs STATICRYPT_PASSWORD set, or a terminal to ask in" >&2; exit 2; }
+    STATICRYPT_PASSWORD=$(security find-generic-password -s pages-staticrypt -w 2>/dev/null || true)
+  fi
+  if [[ -z ${STATICRYPT_PASSWORD-} ]]; then
+    [[ -t 0 ]] || { echo "--password needs STATICRYPT_PASSWORD set, a Keychain item pages-staticrypt, or a terminal to ask in" >&2; exit 2; }
     read -rsp "Password for $slug: " STATICRYPT_PASSWORD
     echo
     [[ -n $STATICRYPT_PASSWORD ]] || { echo "empty password" >&2; exit 2; }
@@ -98,9 +103,20 @@ if (( encrypt )); then
   fi
 
   (cd "$tmp" && STATICRYPT_PASSWORD=$STATICRYPT_PASSWORD npx --yes staticrypt@3.5.4 index.html \
-    -d enc -c .staticrypt.json ${salt_args[@]+"${salt_args[@]}"} --short --remember 30 \
+    -d enc -c .staticrypt.json ${salt_args[@]+"${salt_args[@]}"} --short --remember 0 \
     --template-title "Protected page" --template-color-primary "#c8613f" --template-color-secondary "#faf9f5" >/dev/null)
   cp "$tmp/.staticrypt.json" "$here/.staticrypt.json"
+  # Tick "Remember me" by default, so one correct entry is kept for good.
+  python3 -I - "$tmp/enc/index.html" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+box = '<input id="staticrypt-remember" type="checkbox" name="remember" />'
+if s.count(box) == 1:
+    open(p, "w", encoding="utf-8").write(s.replace(box, box[:-2] + "checked />"))
+else:
+    print("note: Remember me checkbox not found; it stays unticked", file=sys.stderr)
+PY
   normalize "$tmp/enc/index.html" "$here/$slug/index.html"
 else
   cp "$tmp/index.html" "$here/$slug/index.html"
